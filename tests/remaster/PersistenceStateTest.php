@@ -105,6 +105,17 @@ final class PersistenceStateTest extends TestCase
 		self::assertFalse($this->db->in_transaction());
 	}
 
+	public function testNewModelHasNoCacheIdentityUntilItsInsertSucceeds(): void
+	{
+		$existing = PersistenceStateRecord::find(1);
+		$model = PersistenceStateRecord::forge(array('payload' => array('value' => 'new')));
+		self::assertFalse(PersistenceStateRecord::cached_object(array('id' => null)));
+		self::assertTrue($model->save());
+		self::assertSame(2, (int) $model->id);
+		self::assertSame($model, PersistenceStateRecord::cached_object($model->id));
+		self::assertSame($existing, PersistenceStateRecord::cached_object(1));
+	}
+
 	public function testFailedSaveRestoresRelationMembershipAndPendingResetState(): void
 	{
 		$this->db->query(DB::UPDATE, 'INSERT INTO persistence_children VALUES (10, 1)', false);
