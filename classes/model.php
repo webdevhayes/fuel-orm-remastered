@@ -349,6 +349,10 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 		$class = $class ?: get_called_class();
 
 		$id    = (is_int($obj) or is_string($obj)) ? (string) $obj : $class::implode_pk($obj);
+		if ($id === null)
+		{
+			return false;
+		}
 
 		$result = ( ! empty(static::$_cached_objects[$class][$id])) ? static::$_cached_objects[$class][$id] : false;
 
@@ -1646,7 +1650,7 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 				'_custom_data' => $this->_custom_data,
 			),
 			'cache_key' => $key,
-			'cached' => (static::$_cached_objects[$class][$key] ?? null) === $this,
+			'cached' => $key !== null and (static::$_cached_objects[$class][$key] ?? null) === $this,
 		);
 	}
 
@@ -1948,7 +1952,9 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 	protected function delete_self()
 	{
 		// Create the query and limit to primary key(s)
-		$query = Query::forge(get_called_class(), static::connection(true))->limit(1);
+		// A complete primary key already identifies at most one row. LIMIT is
+		// unnecessary here and is not portable to SQLite or PostgreSQL DELETE.
+		$query = Query::forge(get_called_class(), static::connection(true));
 		$primary_key = static::primary_key();
 		foreach ($primary_key as $pk)
 		{
