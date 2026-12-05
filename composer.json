@@ -1,16 +1,27 @@
 {
-	"name": "fuel/orm",
-	"description" : "FuelPHP 1.x ORM Package",
-	"type": "fuel-package",
-	"homepage": "https://github.com/fuel/orm",
-	"license": "MIT",
-	"authors": [
-		{
-			"name": "FuelPHP Development Team",
-			"email": "team@fuelphp.com"
-		}
-	],
-	"require": {
-		"composer/installers": "^2.3.0"
-	}
+  "name": "webdevhayes/fuel-orm-remastered",
+  "description": "FuelPHP 1.x ORM Package",
+  "type": "fuel-package",
+  "homepage": "https://github.com/webdevhayes/fuel-orm-remastered",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "FuelPHP Development Team",
+      "email": "team@fuelphp.com"
+    }
+  ],
+  "require": {
+    "composer/installers": "^2.3.0",
+    "php": "~8.4.0"
+  },
+  "extra": {
+    "installer-name": "orm"
+  },
+  "conflict": {
+    "fuel/orm": "*"
+  },
+  "support": {
+    "source": "https://github.com/webdevhayes/fuel-orm-remastered",
+    "issues": "https://github.com/webdevhayes/fuel-orm-remastered/issues"
+  }
 }
