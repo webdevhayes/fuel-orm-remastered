@@ -18,7 +18,11 @@ jobs:
           composer --version
           php -r 'exit(extension_loaded("xdebug") ? 0 : 1);'
       - name: Install dependencies
-        run: composer install --no-interaction --prefer-dist
+        run: |
+          composer install --no-interaction --prefer-dist
+          git clone --depth 1 --branch 1.9/develop https://github.com/webdevhayes/fuel-core-remastered.git "$RUNNER_TEMP/fuel-core-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          composer install --working-dir="$RUNNER_TEMP/fuel-core-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --no-interaction --prefer-dist
+          echo "FUEL_CORE_PATH=$RUNNER_TEMP/fuel-core-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Run tests and coverage
         env:
           XDEBUG_MODE: coverage
@@ -39,3 +43,6 @@ jobs:
           path: coverage/
           retention-days: 3
           if-no-files-found: warn
+      - name: Clean temporary tooling
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/fuel-core-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
