@@ -284,9 +284,12 @@ class ManyMany extends Relation
 			}
 
 			// Save if it's a yet unsaved object
-			if ($model_to->is_new())
+			if ($model_to->is_new() and ! $model_to->frozen())
 			{
-				$model_to->save(false);
+				if ($model_to->save(false) === false)
+				{
+					return false;
+				}
 			}
 
 			$current_model_id = $model_to ? $model_to->implode_pk($model_to) : null;
@@ -309,7 +312,11 @@ class ManyMany extends Relation
 					next($this->key_to);
 				}
 
-				\DB::insert($this->table_through)->set($ids)->execute(call_user_func(array($model_from, 'connection'), true));
+				$result = \DB::insert($this->table_through)->set($ids)->execute(call_user_func(array($model_from, 'connection'), true));
+				if ($result === false or $result[1] === 0)
+				{
+					return false;
+				}
 				$original_model_ids[] = $current_model_id; // prevents inserting it a second time
 			}
 			else
@@ -353,7 +360,10 @@ class ManyMany extends Relation
 				next($to_keys);
 			}
 
-			$query->execute(call_user_func(array($model_from, 'connection'), true));
+			if ($query->execute(call_user_func(array($model_from, 'connection'), true)) === false)
+			{
+				return false;
+			}
 		}
 
 		$cascade = is_null($cascade) ? $this->cascade_save : (bool) $cascade;
@@ -361,19 +371,44 @@ class ManyMany extends Relation
 		{
 			foreach ($models_to as $m)
 			{
-				$m->save();
+				if ( ! $m->frozen() and $m->save() === false)
+				{
+					return false;
+				}
 			}
 		}
 	}
 
 	public function delete($model_from, $parent_deleted, $cascade)
 	{
-		// fetch all related records
-		$model_from->get($this->name);
+		$cascade = is_null($cascade) ? $this->cascade_delete : (bool) $cascade;
+		if ( ! $parent_deleted and $cascade)
+		{
+			// Fetch the complete relation before the parent is deleted. Database
+			// foreign keys may remove junction rows with the parent. Keep the
+			// targets on this model, never on the shared Relation instance.
+			$models_to = $this->get($model_from);
+			$rels = $model_from->_relate();
+			$rels[$this->name] = $models_to;
+			$frozen = $model_from->frozen();
+			$model_from->unfreeze();
+			try
+			{
+				$model_from->_relate($rels);
+			}
+			finally
+			{
+				$frozen and $model_from->freeze();
+			}
+		}
+		else
+		{
+			$models_to = $model_from->get($this->name);
+		}
 
 		if ( ! $parent_deleted)
 		{
-			if ($this->cascade_check and ! empty($model_from->{$this->name}))
+			if ($this->cascade_check and ! empty($models_to))
 			{
 				throw new \Orm\DeleteConstraintViolation($this->name);
 			}
@@ -391,16 +426,20 @@ class ManyMany extends Relation
 		$model_from->freeze();
 
 		// Delete all relationship entries for the model_from
-		$this->delete_related($model_from);
-
-		$cascade = is_null($cascade) ? $this->cascade_delete : (bool) $cascade;
+		if ($this->delete_related($model_from) === false)
+		{
+			return false;
+		}
 
 		if ($cascade)
 		{
 			// yes, delete the reclated records
-			foreach ($model_from->{$this->name} as $m)
+			foreach ($models_to as $m)
 			{
-				$m->delete();
+				if ( ! $m->frozen() and ! $m->is_new() and $m->delete() === false)
+				{
+					return false;
+				}
 			}
 		}
 	}
@@ -415,6 +454,6 @@ class ManyMany extends Relation
 			$query->where($key, '=', $model_from->{current($this->key_from)});
 			next($this->key_from);
 		}
-		$query->execute(call_user_func(array($model_from, 'connection'), true));
+		return $query->execute(call_user_func(array($model_from, 'connection'), true)) !== false;
 	}
 }

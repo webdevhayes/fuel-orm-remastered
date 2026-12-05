@@ -23,5 +23,24 @@
   "support": {
     "source": "https://github.com/webdevhayes/fuel-orm-remastered",
     "issues": "https://github.com/webdevhayes/fuel-orm-remastered/issues"
+  },
+  "require-dev": {
+    "ext-pdo": "*",
+    "ext-pdo_sqlite": "*",
+    "phpunit/phpunit": "^13.5",
+    "ext-mbstring": "*"
+  },
+  "scripts": {
+    "test:remaster": "@php vendor/bin/phpunit --configuration phpunit.remaster.xml",
+    "test": "@test:remaster"
+  },
+  "config": {
+    "allow-plugins": {
+      "composer/installers": true
+    },
+    "sort-packages": true
+  },
+  "suggest": {
+    "ext-mbstring": "Enables character-safe truncation for UTF-8 and other multibyte text."
   }
 }

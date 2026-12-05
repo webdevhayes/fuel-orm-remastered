@@ -1,5 +1,11 @@
 # Experimental PHP 8.4 package preparation
 
+The [5 December 2026 ORM review](docs/UPSTREAM-REVIEW-2026-12-05.md) records the
+disposition of all 18 open upstream issues and the single open pull request,
+the security/bug/performance fixes, regression coverage, and remaining work.
+Serialized object values now require an explicit trusted-class allowlist;
+read the migration notes before updating an application that stores objects.
+
 Baseline: 022ab581a509681be147aa7e983bb1737271e5b4. Upstream MIT licensing and authorship are retained.
 
 This branch prepares the webdevhayes Composer identity for PHP 8.4 only.

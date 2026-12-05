@@ -269,9 +269,9 @@ class Observer_Typing
 		if (array_key_exists('character_maximum_length', $settings))
 		{
 			$length  = intval($settings['character_maximum_length']);
-			if ($length > 0 and strlen($var) > $length)
+			if ($length > 0)
 			{
-				$var = substr($var, 0, $length);
+				$var = \Str::truncate($var, $length, '');
 			}
 		}
 
@@ -510,24 +510,45 @@ class Observer_Typing
 	 * Unserializes the input
 	 *
 	 * @param   string  value
+	 * @param   array   property settings; unserialize_allowed_classes accepts an
+	 *                 explicit class-name allowlist, or false (the default)
 	 *
 	 * @return  mixed
 	 */
-	public static function type_unserialize($var)
+	public static function type_unserialize($var, array $settings = array())
 	{
+		// Database values must not instantiate arbitrary application classes.
+		// Blocked objects retain PHP's inert __PHP_Incomplete_Class representation.
+		$allowed_classes = $settings['unserialize_allowed_classes'] ?? false;
+		if ($allowed_classes !== false)
+		{
+			if ( ! is_array($allowed_classes))
+			{
+				throw new InvalidContentType('unserialize_allowed_classes must be false or an explicit class-name allowlist.');
+			}
+			foreach ($allowed_classes as $class)
+			{
+				if ( ! is_string($class) or $class === '')
+				{
+					throw new InvalidContentType('unserialize_allowed_classes must contain only non-empty class names.');
+				}
+			}
+		}
+		$options = array('allowed_classes' => $allowed_classes);
+
 		try
 		{
-			return empty($var) ? array() : unserialize($var);
+			return empty($var) ? array() : unserialize($var, $options);
 		}
 
-		// handle offet errors due to escaped responses
+		// Handle offset errors due to escaped responses using the same class policy.
 		catch (\PhpErrorException $e)
 		{
 			if ( ! str_starts_with($e->getMessage(), 'unserialize(): Error at offset'))
 			{
 				throw $e;
 			}
-			return unserialize(preg_replace_callback('!s:(\d+):"(.*?)";!s', function($m) {return 's:'.strlen($m[2]).':"'.$m[2].'";';}, $var));
+			return unserialize(preg_replace_callback('!s:(\d+):"(.*?)";!s', function($m) {return 's:'.strlen($m[2]).':"'.$m[2].'";';}, $var), $options);
 		}
 	}
 
@@ -573,10 +594,11 @@ class Observer_Typing
 	 * decrypt the input
 	 *
 	 * @param   string  value
+	 * @param   array   property settings
 	 *
 	 * @return  mixed
 	 */
-	public static function type_decrypt($var)
+	public static function type_decrypt($var, array $settings = array())
 	{
 		// decrypt it
 		if (array_key_exists('encryption_key', $settings))
@@ -588,7 +610,12 @@ class Observer_Typing
 			$var = \Crypt::decode($var);
 		}
 
-		return $var;
+		if ( ! is_string($var) or $var === '')
+		{
+			throw new InvalidContentType('Value could not be decrypted.');
+		}
+
+		return static::type_unserialize($var, $settings);
 	}
 
 	/**

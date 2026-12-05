@@ -148,9 +148,12 @@ class BelongsTo extends Relation
 		}
 
 		// Save if it's a yet unsaved object
-		if ($model_to and $model_to->is_new())
+		if ($model_to and $model_to->is_new() and ! $model_to->frozen())
 		{
-			$model_to->save(false);
+			if ($model_to->save(false) === false)
+			{
+				return false;
+			}
 		}
 
 		$current_model_id = $model_to ? $model_to->implode_pk($model_to) : null;
@@ -221,9 +224,12 @@ class BelongsTo extends Relation
 		}
 
 		$cascade = is_null($cascade) ? $this->cascade_save : (bool) $cascade;
-		if ($cascade and ! empty($model_to))
+		if ($cascade and ! empty($model_to) and ! $model_to->frozen())
 		{
-			$model_to->save();
+			if ($model_to->save() === false)
+			{
+				return false;
+			}
 		}
 	}
 
@@ -255,10 +261,14 @@ class BelongsTo extends Relation
 
 		if ($cascade)
 		{
-			if ( ! empty($model_from->{$this->name}))
+			$model_to = $model_from->get($this->name);
+			if ( ! empty($model_to))
 			{
 				// yes, delete the reclated records
-				$model_from->{$this->name}->delete();
+				if ( ! $model_to->frozen() and ! $model_to->is_new() and $model_to->delete() === false)
+				{
+					return false;
+				}
 			}
 		}
 	}

@@ -10,3 +10,6 @@ fuel/app/logs/*/*/*
 fuel/app/cache/*/*
 nbproject/
 .idea
+/vendor
+/.phpunit.cache/
+/composer.lock
