@@ -176,8 +176,19 @@ class HasMany extends Relation
 					$model_to->{current($this->key_to)} = $model_from->{$pk};
 					next($this->key_to);
 				}
-				$model_to->is_new() and $model_to->save(false);
-				$frozen and $model_to->freeze();
+				$saved = true;
+				try
+				{
+					$model_to->is_new() and $saved = $model_to->save(false);
+				}
+				finally
+				{
+					$frozen and $model_to->freeze();
+				}
+				if ($saved === false)
+				{
+					return false;
+				}
 			}
 			// check if the model_to's foreign_keys match the model_from's primary keys
 			else
@@ -207,7 +218,10 @@ class HasMany extends Relation
 					$model_from->freeze();
 
 					// cascading this change won't work here, save just the object with cascading switched off
-					$model_from->save(false);
+					if ( ! $model_from->frozen() and $model_from->save(false) === false)
+					{
+						return false;
+					}
 				}
 			}
 
@@ -242,7 +256,10 @@ class HasMany extends Relation
 				$frozen and $obj->freeze();
 
 				// cascading this change won't work here, save just the object with cascading switched off
-				$obj->save(false);
+				if ( ! $obj->frozen() and $obj->save(false) === false)
+				{
+					return false;
+				}
 			}
 		}
 
@@ -251,7 +268,10 @@ class HasMany extends Relation
 		{
 			foreach ($models_to as $m)
 			{
-				$m->save();
+				if ( ! $m->frozen() and $m->save() === false)
+				{
+					return false;
+				}
 			}
 		}
 	}
@@ -288,7 +308,10 @@ class HasMany extends Relation
 			// delete the reclated records
 			foreach ($model_from->{$this->name} as $m)
 			{
-				$m->delete();
+				if ( ! $m->frozen() and ! $m->is_new() and $m->delete() === false)
+				{
+					return false;
+				}
 			}
 		}
 		else
@@ -302,7 +325,10 @@ class HasMany extends Relation
 					{
 						$m->{$fk} = null;
 					}
-					$m->is_changed() and $m->save();
+					if ($m->is_changed() and $m->save() === false)
+					{
+						return false;
+					}
 				}
 			}
 		}

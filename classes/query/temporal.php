@@ -56,11 +56,15 @@ class Query_Temporal extends Query
 	{
 		if ( ! is_null($this->timestamp) and is_subclass_of($join_result[$name]['model'], '\Orm\Model_Temporal'))
 		{
-			//Add the needed conditions to allow for temporal-ness
-			$table      = $join_result[$name]['table'][1];
-			$query_time = \DB::escape($this->timestamp);
-			$join_result[$name]['join_on'][] = array("$table.$this->timestamp_start_col", '<=', $query_time);
-			$join_result[$name]['join_on'][] = array("$table.$this->timestamp_end_col", '>=', $query_time);
+			$model = $join_result[$name]['model'];
+			$table = $join_result[$name]['table'][1];
+			$start_column = $model::temporal_property('start_column');
+			$end_column = $model::temporal_property('end_column');
+			$current = $this->timestamp === call_user_func(array($this->model, 'temporal_property'), 'max_timestamp');
+			$timestamp = $current ? $model::temporal_property('max_timestamp') : $this->timestamp;
+			$query_time = \DB::expr(\DB::quote($timestamp, $this->connection));
+			$join_result[$name]['join_on'][] = array("$table.$start_column", '<=', $query_time);
+			$join_result[$name]['join_on'][] = array("$table.$end_column", $current ? '>=' : '>', $query_time);
 		}
 
 		return $join_result;

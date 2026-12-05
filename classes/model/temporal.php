@@ -136,23 +136,19 @@ class Model_Temporal extends Model
 	 */
 	public static function find_revision($id, $timestamp = null, $relations = array())
 	{
-		if ($timestamp == null)
+		if ($timestamp === null)
 		{
-			return parent::find($id);
+			return static::find($id, array('related' => $relations));
 		}
 
 		$timestamp_start_name = static::temporal_property('start_column');
 		$timestamp_end_name = static::temporal_property('end_column');
 
-		// Select the next latest revision after the requested one then use that
-		// to get the revision before.
-		self::disable_primary_key_check();
-
-		$query = static::query()
-			->where('id', $id)
+		$identity = static::temporal_identity($id);
+		$query = static::query_without_temporal_filter()
+			->where($identity)
 			->where($timestamp_start_name, '<=', $timestamp)
 			->where($timestamp_end_name, '>', $timestamp);
-		self::enable_primary_key_check();
 
 		//Make sure the temporal stuff is activated
 		$query->set_temporal_properties($timestamp, $timestamp_end_name, $timestamp_start_name);
@@ -191,14 +187,19 @@ class Model_Temporal extends Model
 		$rel = static::relations($property);
 		if ($rel && is_subclass_of($rel->model_to, 'Orm\Model_Temporal'))
 		{
-			// find a specific revision or the newest if lazy timestamp is null
-			$lazy_timestamp = $this->_lazy_timestamp ?: static::temporal_property('max_timestamp') - 1;
-			//add the filtering and continue with the parent's behavour
+			// Keep the related query's own current-revision filter when no
+			// historical timestamp was requested. Zero is a valid timestamp.
 			$class_name = $rel->model_to;
-
-			$class_name::make_query_temporal($lazy_timestamp);
-			$result =& parent::get($property, $conditions);
-			$class_name::make_query_temporal(null);
+			$previous = \Arr::get(static::$_lazy_filtered_classes, $class_name, null);
+			$class_name::make_query_temporal($this->_lazy_timestamp);
+			try
+			{
+				$result =& parent::get($property, $conditions);
+			}
+			finally
+			{
+				$class_name::make_query_temporal($previous);
+			}
 
 			return $result;
 		}
@@ -230,7 +231,7 @@ class Model_Temporal extends Model
 		$timestamp_end_name = static::temporal_property('end_column');
 		$max_timestamp = static::temporal_property('max_timestamp');
 
-		$query = Query_Temporal::forge(get_called_class(), static::connection(), $options)
+		$query = Query_Temporal::forge(get_called_class(), array(static::connection(), static::connection(true)), $options)
 			->set_temporal_properties($max_timestamp, $timestamp_end_name, $timestamp_start_name);
 
 		//Check if we need to add filtering
@@ -263,23 +264,21 @@ class Model_Temporal extends Model
 		$timestamp_start_name = static::temporal_property('start_column');
 		$max_timestamp = static::temporal_property('max_timestamp');
 
-		if ($earliestTime == null)
+		if ($earliestTime === null)
 		{
 			$earliestTime = 0;
 		}
 
-		if($latestTime == null)
+		if ($latestTime === null)
 		{
 			$latestTime = $max_timestamp;
 		}
 
-		static::disable_primary_key_check();
-		//Select all revisions within the given range.
-		$query = static::query()
-			->where('id', $id)
+		$identity = static::temporal_identity($id);
+		$query = static::query_without_temporal_filter()
+			->where($identity)
 			->where($timestamp_start_name, '>=', $earliestTime)
 			->where($timestamp_start_name, '<=', $latestTime);
-		static::enable_primary_key_check();
 
 		$revisions = $query->get();
 		return $revisions;
@@ -304,35 +303,77 @@ class Model_Temporal extends Model
 			throw new \FuelException(__FUNCTION__ . ': Argument #2 ($options) must be of type array, ' . gettype($options) . ' given');
 		}
 
-		$timestamp_end_name = static::temporal_property('end_column');
-		$max_timestamp = static::temporal_property('max_timestamp');
-
-		switch ($id)
+		if ($id === null or in_array($id, array('all', 'first', 'last'), true))
 		{
-			case 'all':
-			case 'first':
-			case 'last':
-				break;
-			default:
-				is_null($options) and $options = array();
-				$id = (array) $id;
-				$count = 0;
-				foreach(static::getNonTimestampPks() as $key)
-				{
-					$options['where'][] = array($key, $id[$count]);
-
-					$count++;
-				}
-				break;
+			return parent::find($id, $options);
 		}
 
-		$options['where'][] = array($timestamp_end_name, $max_timestamp);
+		$identity = static::temporal_identity($id);
+		return static::query($options ?: array())->where($identity)->get_one();
+	}
 
-		static::enable_id_only_primary_key();
-		$result = parent::find($id, $options);
-		static::disable_id_only_primary_key();
+	/**
+	 * Normalize the entity key, excluding the revision timestamps. Named keys
+	 * may be supplied in any order; positional keys follow primary_key order.
+	 * Reject incomplete identities before constructing a query.
+	 */
+	private static function temporal_identity($id)
+	{
+		$keys = static::getNonTimestampPks();
+		$values = is_array($id) ? $id : array($id);
+		if (empty($keys) or count($keys) !== count($values))
+		{
+			throw new \InvalidArgumentException('A value for every temporal entity primary key is required.');
+		}
 
-		return $result;
+		if (array_is_list($values))
+		{
+			$values = array_combine($keys, $values);
+		}
+		elseif (array_diff($keys, array_keys($values)))
+		{
+			throw new \InvalidArgumentException('Temporal entity keys must match the model primary key names.');
+		}
+
+		$identity = array();
+		foreach ($keys as $key)
+		{
+			if ( ! is_int($values[$key]) and ! is_string($values[$key]))
+			{
+				throw new \InvalidArgumentException('Temporal entity primary key values must be integers or strings.');
+			}
+			$identity[$key] = $values[$key];
+		}
+
+		return $identity;
+	}
+
+	private function temporal_identity_values()
+	{
+		$values = array();
+		foreach (static::getNonTimestampPks() as $key)
+		{
+			$values[$key] = $this->{$key};
+		}
+		return static::temporal_identity($values);
+	}
+
+	/**
+	 * Suppress the current-revision predicate only while creating this query.
+	 * Restore class state even when a custom query factory throws.
+	 */
+	private static function query_without_temporal_filter()
+	{
+		$previous = static::get_primary_key_status();
+		static::disable_primary_key_check();
+		try
+		{
+			return static::query();
+		}
+		finally
+		{
+			static::$_pk_check_disabled[get_called_class()] = $previous;
+		}
 	}
 
 	/**
@@ -365,85 +406,136 @@ class Model_Temporal extends Model
 	 */
 	public function save($cascade = null, $use_transaction = false)
 	{
-		// Load temporal properties.
-		$timestamp_start_name = static::temporal_property('start_column');
-		$timestamp_end_name = static::temporal_property('end_column');
-		$mysql_timestamp = static::temporal_property('mysql_timestamp');
-
-		$max_timestamp = static::temporal_property('max_timestamp');
-		$current_timestamp = $mysql_timestamp ?
-			\Date::forge()->format('mysql') :
-			\Date::forge()->get_timestamp();
-
-		// If this is new then just call the parent and let everything happen as normal
-		if ($this->is_new())
+		if ($this->frozen())
 		{
-			static::disable_primary_key_check();
-			$this->{$timestamp_start_name} = $current_timestamp;
-			$this->{$timestamp_end_name} = $max_timestamp;
-			static::enable_primary_key_check();
-
-			// Make sure save will populate the PK
-			static::enable_id_only_primary_key();
-			$result = parent::save($cascade, $use_transaction);
-			static::disable_id_only_primary_key();
-
-			return $result;
+			return false;
 		}
-		// If this is an update then set a new PK, save and then insert a new row
-		else
+
+		$state = $this->capture_persistence_state();
+		$succeeded = false;
+		$restore_state = $use_transaction;
+		$revision = $revision_state = null;
+		$pk_status = static::get_primary_key_status();
+		$id_only = static::get_primary_key_id_only_status();
+		$before_save_disabled = isset($this->_disabled_events['before_save']);
+		if ($use_transaction)
 		{
-			// run the before save observers before checking the diff
-			$this->observe('before_save');
+			// The archive and current row are one operation. Inner saves join
+			// this transaction instead of committing either half independently.
+			$db = \Database_Connection::instance(static::connection(true));
+			$db->start_transaction();
+		}
+		try
+		{
+			// Load temporal properties.
+			$timestamp_start_name = static::temporal_property('start_column');
+			$timestamp_end_name = static::temporal_property('end_column');
+			$mysql_timestamp = static::temporal_property('mysql_timestamp');
 
-			// then disable it so it doesn't get executed by parent::save()
-			$this->disable_event('before_save');
+			$max_timestamp = static::temporal_property('max_timestamp');
+			$current_timestamp = $mysql_timestamp ?
+				\Date::forge()->format('mysql') :
+				\Date::forge()->get_timestamp();
 
-			$diff = $this->get_diff();
-
-			if (count($diff[0]) > 0)
+			// If this is new then just call the parent and let everything happen as normal
+			if ($this->is_new())
 			{
-				// Take a copy of this model
-				$revision = clone $this;
-
-				// Give that new model an end time of the current time after resetting back to the old data
-				$revision->set($this->_original);
-
-				self::disable_primary_key_check();
-				$revision->{$timestamp_end_name} = $current_timestamp;
-				self::enable_primary_key_check();
-
-				// Make sure relations stay the same
-				$revision->_original_relations = $this->_data_relations;
-
-				// save that, now we have our archive
-				self::enable_id_only_primary_key();
-				$revision_result = $revision->overwrite(false, $use_transaction);
-				self::disable_id_only_primary_key();
-
-				if ( ! $revision_result)
-				{
-					// If the revision did not save then stop the process so the user can do something.
-					return false;
-				}
-
-				// Now that the old data is saved update the current object so its end timestamp is now
-				self::disable_primary_key_check();
+				static::disable_primary_key_check();
 				$this->{$timestamp_start_name} = $current_timestamp;
-				self::enable_primary_key_check();
+				$this->{$timestamp_end_name} = $max_timestamp;
+				static::enable_primary_key_check();
 
-				$result = parent::save($cascade, $use_transaction);
+				// Make sure save will populate the PK
+				static::enable_id_only_primary_key();
+				$result = parent::save($cascade, false);
+				static::disable_id_only_primary_key();
+
+				$use_transaction and ($result ? $db->commit_transaction() : $db->rollback_transaction());
+				$succeeded = $result !== false;
+				return $result;
 			}
+			// If this is an update then set a new PK, save and then insert a new row
 			else
 			{
-				// If nothing has changed call parent::save() to insure relations are saved too
-				$result = parent::save($cascade, $use_transaction);
+				// run the before save observers before checking the diff
+				$this->observe('before_save');
+
+				// then disable it so it doesn't get executed by parent::save()
+				$this->disable_event('before_save');
+
+				$diff = $this->get_diff();
+
+				if (count($diff[0]) > 0)
+				{
+					// Take a copy of this model
+					$revision = clone $this;
+
+					// Give that new model an end time of the current time after resetting back to the old data
+					$revision->set($this->_original);
+
+					self::disable_primary_key_check();
+					$revision->{$timestamp_end_name} = $current_timestamp;
+					self::enable_primary_key_check();
+
+					// Make sure relations stay the same
+					$revision->_original_relations = $this->_data_relations;
+					$revision_state = $revision->capture_persistence_state();
+
+					// save that, now we have our archive
+					self::enable_id_only_primary_key();
+					$revision_result = $revision->overwrite(false, false);
+					self::disable_id_only_primary_key();
+
+					if ( ! $revision_result)
+					{
+						// If the revision did not save then stop the process so the user can do something.
+						$restore_state = true;
+						$use_transaction and $db->rollback_transaction();
+						return false;
+					}
+
+					// Now that the old data is saved update the current object so its end timestamp is now
+					self::disable_primary_key_check();
+					$this->{$timestamp_start_name} = $current_timestamp;
+					self::enable_primary_key_check();
+
+					$result = parent::save($cascade, false);
+				}
+				else
+				{
+					// If nothing has changed call parent::save() to insure relations are saved too
+					$result = parent::save($cascade, false);
+				}
+
+				// make sure the before save event is enabled again
+				$this->enable_event('before_save');
+
+				$use_transaction and ($result ? $db->commit_transaction() : $db->rollback_transaction());
+				$succeeded = $result !== false;
+				return $result;
 			}
-
-			// make sure the before save event is enabled again
-			$this->enable_event('before_save');
-
-			return $result;
+		}
+		catch (\Throwable $exception)
+		{
+			$use_transaction and $db->rollback_transaction();
+			throw $exception;
+		}
+		finally
+		{
+			static::$_pk_check_disabled[get_called_class()] = $pk_status;
+			static::$_pk_id_only[get_called_class()] = $id_only;
+			$before_save_disabled ? $this->disable_event('before_save') : $this->enable_event('before_save');
+			if ( ! $succeeded)
+			{
+				// Inner saves run in the outer transaction, so their snapshots
+				// start too late to restore timestamps and observer-transformed input.
+				$this->recover_failed_persistence($state, $restore_state);
+				if ($revision_state !== null)
+				{
+					$revision->recover_failed_persistence($revision_state, $use_transaction);
+				}
+			}
+			$this->unfreeze();
 		}
 	}
 
@@ -470,12 +562,7 @@ class Model_Temporal extends Model
 
 		// check to see if there is a currently active row, if so then don't
 		// restore anything.
-		$activeRow = static::find('first', array(
-				'where' => array(
-					array('id', $this->id),
-					array($timestamp_end_name, $max_timestamp),
-				),
-			));
+		$activeRow = static::find($this->temporal_identity_values());
 
 		if(is_null($activeRow))
 		{
@@ -492,14 +579,20 @@ class Model_Temporal extends Model
 			// Make sure this is saved as a new entry
 			$this->_is_new = true;
 
-			// Update timestamps
+			// Update timestamps and restore the primary-key guard on every path.
+			$previous = static::get_primary_key_status();
 			static::disable_primary_key_check();
-			$this->{$timestamp_start_name} = $current_timestamp;
-			$this->{$timestamp_end_name} = $max_timestamp;
-
-			// Save
-			$result = parent::save();
-			static::enable_primary_key_check();
+			try
+			{
+				$this->{$timestamp_start_name} = $current_timestamp;
+				$this->{$timestamp_end_name} = $max_timestamp;
+				$result = parent::save();
+				$result and $this->_lazy_timestamp = null;
+			}
+			finally
+			{
+				static::$_pk_check_disabled[get_called_class()] = $previous;
+			}
 
 			return $result;
 		}
@@ -515,8 +608,7 @@ class Model_Temporal extends Model
 		// Get a clean query object so there's no temporal filtering
 		$query = parent::query();
 		// Then select and delete
-		return $query->where('id', $this->id)
-			->delete();
+		return $query->where($this->temporal_identity_values())->delete();
 	}
 
 	/**
@@ -524,11 +616,16 @@ class Model_Temporal extends Model
 	 */
 	public function update()
 	{
+		$previous = static::get_primary_key_status();
 		static::disable_primary_key_check();
-		$result = parent::update();
-		static::enable_primary_key_check();
-
-		return $result;
+		try
+		{
+			return parent::update();
+		}
+		finally
+		{
+			static::$_pk_check_disabled[get_called_class()] = $previous;
+		}
 	}
 
 	/**
@@ -570,58 +667,92 @@ class Model_Temporal extends Model
 
 	public function delete($cascade = null, $use_transaction = false)
 	{
-		// If we are using a transcation then make sure it's started
+		if ($this->is_new() or $this->frozen())
+		{
+			return false;
+		}
+
+		$state = $this->capture_persistence_state();
+		$succeeded = false;
+		$restore_state = $use_transaction;
+		$pk_status = static::get_primary_key_status();
 		if ($use_transaction)
 		{
 			$db = \Database_Connection::instance(static::connection(true));
 			$db->start_transaction();
 		}
 
-		// Call the observers
-		$this->observe('before_delete');
-
-		// Load temporal properties.
-		$timestamp_end_name = static::temporal_property('end_column');
-		$mysql_timestamp = static::temporal_property('mysql_timestamp');
-
-		// Generate the correct timestamp and save it
-		$current_timestamp = $mysql_timestamp ?
-			\Date::forge()->format('mysql') :
-			\Date::forge()->get_timestamp();
-
-		static::disable_primary_key_check();
-		$this->{$timestamp_end_name} = $current_timestamp;
-		static::enable_primary_key_check();
-
-		// Loop through all relations and delete if we are cascading.
-		$this->freeze();
-		foreach ($this->relations() as $rel_name => $rel)
+		try
 		{
-			// get the cascade delete status
-			$relCascade = is_null($cascade) ? $rel->cascade_delete : (bool) $cascade;
+			$this->observe('before_delete');
+			$timestamp_end_name = static::temporal_property('end_column');
+			$mysql_timestamp = static::temporal_property('mysql_timestamp');
+			$current_timestamp = $mysql_timestamp ?
+				\Date::forge()->format('mysql') :
+				\Date::forge()->get_timestamp();
 
-			if ($relCascade)
+			static::disable_primary_key_check();
+			$this->{$timestamp_end_name} = $current_timestamp;
+			static::$_pk_check_disabled[get_called_class()] = $pk_status;
+
+			$this->freeze();
+			foreach ($this->relations() as $rel_name => $rel)
 			{
-				if(get_class($rel) != 'Orm\ManyMany')
+				$rel_cascade = is_array($cascade) ? in_array($rel_name, $cascade, true)
+					: (is_null($cascade) ? $rel->cascade_delete : (bool) $cascade);
+				if ( ! $rel_cascade or $rel instanceof ManyMany)
 				{
-					// Loop through and call delete on all the models
-					foreach($rel->get($this) as $model)
+					continue;
+				}
+
+				$models = $rel->get($this);
+				$models = is_array($models) ? $models : ($models === null ? array() : array($models));
+				foreach ($models as $model)
+				{
+					if ( ! $model->frozen() and ! $model->delete($cascade))
 					{
-						$model->delete($cascade);
+						$restore_state = true;
+						$use_transaction and $db->rollback_transaction();
+						return false;
 					}
 				}
+				$this->_data_relations[$rel_name] = $rel->singular ? null : array();
+				unset($this->_reset_relations[$rel_name]);
+			}
+			$this->unfreeze();
+
+			// Preserve the save/update observer lifecycle without running relation
+			// save handlers: even save(false) performs relation bookkeeping and
+			// may insert prefetched ordinary children again after their deletion.
+			$this->observe('before_save');
+			if ( ! $this->update())
+			{
+				$restore_state = true;
+				$use_transaction and $db->rollback_transaction();
+				return false;
+			}
+			$this->_update_original();
+			$this->observe('after_save');
+
+			$this->observe('after_delete');
+			$use_transaction and $db->commit_transaction();
+			$succeeded = true;
+			return $this;
+		}
+		catch (\Throwable $exception)
+		{
+			$use_transaction and $db->rollback_transaction();
+			throw $exception;
+		}
+		finally
+		{
+			$this->unfreeze();
+			static::$_pk_check_disabled[get_called_class()] = $pk_status;
+			if ( ! $succeeded)
+			{
+				$this->recover_failed_persistence($state, $restore_state);
 			}
 		}
-		$this->unfreeze();
-
-		parent::save();
-
-		$this->observe('after_delete');
-
-		// Make sure the transaction is committed if needed
-		$use_transaction and $db->commit_transaction();
-
-		return $this;
 	}
 
 	/**

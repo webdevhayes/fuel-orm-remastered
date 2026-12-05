@@ -228,16 +228,18 @@ class Observer_Validation extends Observer
 
 		$is_new = $obj->is_new();
 
-		// only allow partial validation on updates, specify the fields for updates to allow null
-		$allow_partial = $is_new ? false : array();
+		// Validate model properties only, even when a form reuses this fieldset.
+		// An explicit list still validates changed null values on updates.
+		$allow_partial = array();
 
 		$input = array();
 		foreach (array_keys($obj->properties()) as $p)
 		{
-			if ( ! in_array($p, $obj->primary_key()) and ($is_new or $obj->is_changed($p)))
+			if ( ! in_array($p, $obj->primary_key()) and ($is_new or $obj->is_changed($p))
+				and $fieldset->field($p) !== false)
 			{
 				$input[$p] = $obj->{$p};
-				is_array($allow_partial) and $allow_partial[] = $p;
+				$allow_partial[] = $p;
 			}
 		}
 

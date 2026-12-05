@@ -189,7 +189,10 @@ class HasOne extends Relation
 					$frozen and $obj->freeze();
 
 					// cascading this change won't work here, save just the object with cascading switched off
-					$obj->save(false);
+					if ( ! $obj->frozen() and $obj->save(false) === false)
+					{
+						return false;
+					}
 				}
 			}
 		}
@@ -221,9 +224,12 @@ class HasOne extends Relation
 		}
 
 		$cascade = is_null($cascade) ? $this->cascade_save : (bool) $cascade;
-		if ($cascade and ! empty($model_to))
+		if ($cascade and ! empty($model_to) and ! $model_to->frozen())
 		{
-			$model_to->save();
+			if ($model_to->save() === false)
+			{
+				return false;
+			}
 		}
 	}
 
@@ -251,25 +257,30 @@ class HasOne extends Relation
 
 		$model_from->freeze();
 
-		if ( ! empty($model_from->{$this->name}))
+		$model_to = $model_from->get($this->name);
+		if ( ! empty($model_to))
 		{
 			$cascade = is_null($cascade) ? $this->cascade_delete : (bool) $cascade;
 
 			if ($cascade)
 			{
 				// yes, delete the reclated records
+				if ( ! $model_to->frozen() and ! $model_to->is_new() and $model_to->delete() === false)
 				{
-					$model_from->{$this->name}->delete();
+					return false;
 				}
 			}
-			elseif ( ! $model_from->{$this->name}->frozen())
+			elseif ( ! $model_to->frozen())
 			{
 				// no, reset the foreign key and decouple
 				foreach ($this->key_to as $fk)
 				{
-					$model_from->{$this->name}->{$fk} = null;
+					$model_to->{$fk} = null;
 				}
-				$model_from->{$this->name}->is_changed() and $model_from->{$this->name}->save();
+				if ($model_to->is_changed() and $model_to->save() === false)
+				{
+					return false;
+				}
 			}
 		}
 	}

@@ -1550,6 +1550,21 @@ class Query
 			// skip the rest if we don't have a pk (= no result)
 			if (is_null($pk))
 			{
+				if ($relation !== null)
+				{
+					$parent = explode('.', $relation);
+					$current = array_pop($parent);
+					$parent = implode('.', $parent);
+
+					// An empty array tells Model::from_array() that this relation
+					// was fetched. Singular relations are converted to null there.
+					// Do not create a child beneath a missing parent or overwrite a
+					// relation already populated by another row of the outer join.
+					if (array_key_exists($parent, $pointers) and ! array_key_exists($current, $pointers[$parent]))
+					{
+						$pointers[$parent][$current] = array();
+					}
+				}
 				continue;
 			}
 
@@ -1578,7 +1593,7 @@ class Query
 				if ($reltypes[$relation])
 				{
 					// singular relation
-					if ( ! isset($pointers[$parent][$current]))
+					if ( ! isset($pointers[$parent][$current]) or $pointers[$parent][$current] === array())
 					{
 						$pointers[$parent][$current] = $record;
 					}

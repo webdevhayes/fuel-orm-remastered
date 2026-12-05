@@ -185,18 +185,9 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 			// can we construct a PK and find a cached object
 			if ($pk = static::implode_pk($data) and $obj = static::cached_object($pk))
 			{
-				// exatract relations from the data
-				$data = array_filter($data, function($v) { return is_array($v); });
-
-				// any relations found?
-				if ( ! empty($data))
-				{
-					// load them
-					$obj->from_array($data, $cache);
-
-					// and update the relations
-					$obj->_update_original_relations();
-				}
+				// Cached properties and relationships keep their in-memory state.
+				// Only hydrate relation paths which have not been fetched yet.
+				$obj->_hydrate_cached_relations($data, $cache);
 
 				// return the cached object
 				return $obj;
@@ -205,6 +196,55 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 
 		// create a new model object
 		return new static($data, $new, $view, $cache);
+	}
+
+	/**
+	 * Add newly fetched relation paths without discarding unsaved changes on an
+	 * identity-mapped model. Explicit from_cache(false) queries still return a
+	 * fresh database snapshot.
+	 *
+	 * @param  array  $data   database record and its eager-loaded relations
+	 * @param  bool   $cache  whether related models use the identity map
+	 */
+	protected function _hydrate_cached_relations(array $data, $cache)
+	{
+		foreach ($data as $name => $value)
+		{
+			if ( ! is_array($value) or ! ($relation = static::relations($name)))
+			{
+				continue;
+			}
+
+			if ( ! array_key_exists($name, $this->_data_relations))
+			{
+				$this->from_array(array($name => $value), $cache);
+				$this->_update_original_relations(array($name));
+				continue;
+			}
+
+			// A later eager query can include deeper paths on an already loaded
+			// relation. Hydrate those paths only on objects still assigned to it;
+			// never restore a removed object or replace a pending assignment.
+			$objects = $relation->singular ? array($this->_data_relations[$name]) : $this->_data_relations[$name];
+			$objects_by_pk = array();
+			foreach ($objects as $object)
+			{
+				if ($object instanceof Model and ! $object->is_new())
+				{
+					$objects_by_pk[$object->implode_pk($object)] = $object;
+				}
+			}
+
+			$model = $relation->model_to;
+			$records = $relation->singular ? array($value) : $value;
+			foreach ($records as $record)
+			{
+				if (is_array($record) and ($pk = $model::implode_pk($record)) !== null and isset($objects_by_pk[$pk]))
+				{
+					$objects_by_pk[$pk]->_hydrate_cached_relations($record, $cache);
+				}
+			}
+		}
 	}
 
 	/**
@@ -1470,6 +1510,10 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 			return false;
 		}
 
+		$state = $this->capture_persistence_state();
+		$succeeded = false;
+		$restore_state = $use_transaction;
+
 		if ($use_transaction)
 		{
 			$db = \Database_Connection::instance(static::connection(true));
@@ -1487,7 +1531,12 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 				{
 					if (method_exists($rel, 'delete_related'))
 					{
-						$rel->delete_related($this);
+						if ($rel->delete_related($this) === false)
+						{
+							$restore_state = true;
+							$use_transaction and $db->rollback_transaction();
+							return false;
+						}
 						$this->_original_relations[$rel_name] = $rel->singular ? null : array();
 					}
 					else
@@ -1513,26 +1562,41 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 				}
 				if (array_key_exists($rel_name, $this->_data_relations))
 				{
-					$rel->save($this, $this->{$rel_name},
+					if ($rel->save($this, $this->{$rel_name},
 						array_key_exists($rel_name, $this->_original_relations) ? $this->_original_relations[$rel_name] : null,
 						false, is_array($cascade) ? in_array($rel_name, $cascade) : $cascade
-					);
+					) === false)
+					{
+						$restore_state = true;
+						$use_transaction and $db->rollback_transaction();
+						return false;
+					}
 				}
 			}
 			$this->unfreeze();
 
 			// Insert or update
 			$return = $this->_is_new ? $this->create() : $this->update();
+			if ($return === false)
+			{
+				$restore_state = true;
+				$use_transaction and $db->rollback_transaction();
+				return false;
+			}
 
 			$this->freeze();
 			foreach($this->relations() as $rel_name => $rel)
 			{
 				if (array_key_exists($rel_name, $this->_data_relations))
 				{
-					$rel->save($this, $this->{$rel_name},
+					if ($rel->save($this, $this->{$rel_name},
 						array_key_exists($rel_name, $this->_original_relations) ? $this->_original_relations[$rel_name] : null,
 						true, is_array($cascade) ? in_array($rel_name, $cascade) : $cascade
-					);
+					) === false)
+					{
+						$use_transaction and $db->rollback_transaction();
+						return false;
+					}
 				}
 			}
 			$this->unfreeze();
@@ -1543,14 +1607,77 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 			$this->observe('after_save');
 
 			$use_transaction and $db->commit_transaction();
+			$succeeded = true;
 		}
-		catch (\Exception $e)
+		catch (\Throwable $e)
 		{
 			$use_transaction and $db->rollback_transaction();
 			throw $e;
 		}
+		finally
+		{
+			if ( ! $succeeded)
+			{
+				$this->recover_failed_persistence($state, $restore_state);
+			}
+			$this->unfreeze();
+		}
 
 		return $return;
+	}
+
+	/**
+	 * Keep this model's state before persistence. Arrays use copy-on-write; the
+	 * related objects themselves are not cloned or restored by this snapshot.
+	 */
+	protected function capture_persistence_state()
+	{
+		$key = static::implode_pk($this->_data);
+		$class = get_class($this);
+
+		return array(
+			'values' => array(
+				'_data' => $this->_data,
+				'_original' => $this->_original,
+				'_is_new' => $this->_is_new,
+				'_data_relations' => $this->_data_relations,
+				'_original_relations' => $this->_original_relations,
+				'_reset_relations' => $this->_reset_relations,
+				'_custom_data' => $this->_custom_data,
+			),
+			'cache_key' => $key,
+			'cached' => (static::$_cached_objects[$class][$key] ?? null) === $this,
+		);
+	}
+
+	/**
+	 * Restore local state after a rollback or a false persistence result without
+	 * firing success observers. Without a transaction an exception may happen
+	 * after the row was written: retain its current identity and invalidate it.
+	 */
+	protected function recover_failed_persistence(array $state, $restore_state)
+	{
+		$class = get_class($this);
+		// Only scan on failure; successful batch saves keep constant-time cache work.
+		foreach (static::$_cached_objects[$class] ?? array() as $key => $object)
+		{
+			if ($object === $this)
+			{
+				unset(static::$_cached_objects[$class][$key]);
+			}
+		}
+
+		if ($restore_state)
+		{
+			foreach ($state['values'] as $property => $value)
+			{
+				$this->{$property} = $value;
+			}
+			if ($state['cached'])
+			{
+				static::$_cached_objects[$class][$state['cache_key']] = $this;
+			}
+		}
 	}
 
 	/**
@@ -1580,6 +1707,10 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 
 		// Insert!
 		$id = $query->insert();
+		if ($id === false)
+		{
+			return false;
+		}
 
 		// when there's one PK it might be auto-incremented, get it and set it
 		if (count($primary_key) == 1 and $id !== false)
@@ -1702,6 +1833,10 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 			return false;
 		}
 
+		$state = $this->capture_persistence_state();
+		$succeeded = false;
+		$restore_state = $use_transaction;
+
 		if ($use_transaction)
 		{
 			$db = \Database_Connection::instance(static::connection(true));
@@ -1715,7 +1850,8 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 			$this->freeze();
 			foreach($this->relations() as $rel_name => $rel)
 			{
-				$should_cascade = is_array($cascade) ? in_array($rel_name, $cascade) : $rel->cascade_delete;
+				$should_cascade = is_array($cascade) ? in_array($rel_name, $cascade, true)
+					: (is_null($cascade) ? $rel->cascade_delete : (bool) $cascade);
 
 				// Give model subclasses a chance to chip in.
 				if ($should_cascade && ! $this->should_cascade_delete($rel))
@@ -1724,20 +1860,28 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 					$should_cascade = false;
 				}
 
-				$rel->delete($this, false, $should_cascade);
+				if ($rel->delete($this, false, $should_cascade) === false)
+				{
+					$restore_state = true;
+					$use_transaction and $db->rollback_transaction();
+					return false;
+				}
 			}
 			$this->unfreeze();
 
 			// Delete the model in question
 			if ( ! $this->delete_self())
 			{
+				$restore_state = true;
+				$use_transaction and $db->rollback_transaction();
 				return false;
 			}
 
 			$this->freeze();
 			foreach($this->relations() as $rel_name => $rel)
 			{
-				$should_cascade = is_array($cascade) ? in_array($rel_name, $cascade) : $rel->cascade_delete;
+				$should_cascade = is_array($cascade) ? in_array($rel_name, $cascade, true)
+					: (is_null($cascade) ? $rel->cascade_delete : (bool) $cascade);
 
 				// Give model subclasses a chance to chip in.
 				if ($should_cascade && ! $this->should_cascade_delete($rel))
@@ -1746,7 +1890,11 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 					$should_cascade = false;
 				}
 
-				$rel->delete($this, true, $should_cascade);
+				if ($rel->delete($this, true, $should_cascade) === false)
+				{
+					$use_transaction and $db->rollback_transaction();
+					return false;
+				}
 			}
 			$this->unfreeze();
 
@@ -1773,11 +1921,20 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 			$this->observe('after_delete');
 
 			$use_transaction and $db->commit_transaction();
+			$succeeded = true;
 		}
-		catch (\Exception $e)
+		catch (\Throwable $e)
 		{
 			$use_transaction and $db->rollback_transaction();
 			throw $e;
+		}
+		finally
+		{
+			if ( ! $succeeded)
+			{
+				$this->recover_failed_persistence($state, $restore_state);
+			}
+			$this->unfreeze();
 		}
 
 		return $this;
@@ -2618,7 +2775,7 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 								{
 									try
 									{
-										return unserialize($record->{$val});
+										return \Orm\Observer_Typing::type_unserialize($record->{$val}, $settings);
 									}
 									catch (\Exception $e)
 									{

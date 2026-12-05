@@ -180,9 +180,16 @@ class Model_Soft extends Model
 	{
 		$this->observe('before_purge');
 
+		$previous = $this->_disable_soft_delete;
 		$this->_disable_soft_delete = true;
-		$result = parent::delete($cascade, $use_transaction);
-		$this->_disable_soft_delete = false;
+		try
+		{
+			$result = parent::delete($cascade, $use_transaction);
+		}
+		finally
+		{
+			$this->_disable_soft_delete = $previous;
+		}
 
 		$this->observe('after_purge');
 
@@ -209,54 +216,71 @@ class Model_Soft extends Model
 	 */
 	public function restore($cascade_restore = null)
 	{
+		if ($this->is_new() or $this->frozen())
+		{
+			return false;
+		}
+
 		$deleted_column = static::soft_delete_property('deleted_field', static::$_default_field_name);
-		$this->{$deleted_column} = null;
+		$deleted_at = $this->{$deleted_column};
 
 		//Loop through all relations and restore if we are cascading.
 		$this->freeze();
-		foreach ($this->relations() as $rel_name => $rel)
+		try
 		{
-			//get the cascade delete status
-			$rel_cascade = is_null($cascade_restore) ? $rel->cascade_delete : (bool) $cascade_restore;
-
-			//Make sure that the other model is soft delete too
-			if ($rel_cascade)
+			foreach ($this->relations() as $rel_name => $rel)
 			{
-				if (! is_subclass_of($rel->model_to, 'Orm\Model_Soft'))
+				$rel_cascade = is_array($cascade_restore) ? in_array($rel_name, $cascade_restore, true)
+					: (is_null($cascade_restore) ? $rel->cascade_delete : (bool) $cascade_restore);
+				if ( ! $rel_cascade or $rel instanceof ManyMany)
 				{
-					//Throw if other is not soft
+					continue;
+				}
+
+				$model_to = $rel->model_to;
+				if ( ! is_subclass_of($model_to, 'Orm\Model_Soft'))
+				{
 					throw new RelationNotSoft('Both sides of the relation must be subclasses of Model_Soft if cascade delete is true');
 				}
 
-				if (get_class($rel) != 'Orm\ManyMany')
+				$filter_status = $model_to::get_filter_status();
+				$model_to::disable_filter();
+				try
 				{
-					$model_to = $rel->model_to;
-					$model_to::disable_filter();
-
-					//Loop through and call restore on all the models
 					$models = $rel->get($this);
-
-					// for hasmany/manymany relations
-					if (is_array($models))
+					$models = is_array($models) ? $models : ($models === null ? array() : array($models));
+					foreach ($models as $model)
 					{
-						foreach ($models as $model)
+						// Frozen models are already being restored through this graph.
+						if ( ! $model->frozen() and ! $model->restore($cascade_restore))
 						{
-							$model->restore($cascade_restore);
+							return false;
 						}
 					}
-					// for hasone/belongsto relations
-					else
-					{
-						$models->restore($cascade_restore);
-					}
-
-					$model_to::enable_filter();
+				}
+				finally
+				{
+					$filter_status ? $model_to::enable_filter() : $model_to::disable_filter();
 				}
 			}
 		}
-		$this->unfreeze();
+		finally
+		{
+			$this->unfreeze();
+		}
 
-		return $this->save();
+		$this->{$deleted_column} = null;
+		try
+		{
+			$result = $this->save();
+			$result or $this->{$deleted_column} = $deleted_at;
+			return $result;
+		}
+		catch (\Throwable $exception)
+		{
+			$this->{$deleted_column} = $deleted_at;
+			throw $exception;
+		}
 	}
 
 	/**
@@ -272,7 +296,7 @@ class Model_Soft extends Model
 	 */
 	public static function query($options = array())
 	{
-		$query = Query_Soft::forge(get_called_class(), static::connection(), $options);
+		$query = Query_Soft::forge(get_called_class(), array(static::connection(), static::connection(true)), $options);
 
 		if (static::get_filter_status())
 		{
@@ -293,11 +317,16 @@ class Model_Soft extends Model
 		$deleted_column = static::soft_delete_property('deleted_field', static::$_default_field_name);
 		$options['where'][] = array($deleted_column, 'IS NOT', null);
 
+		$filter_status = static::get_filter_status();
 		static::disable_filter();
-		$result = parent::find($id, $options);
-		static::enable_filter();
-
-		return $result;
+		try
+		{
+			return parent::find($id, $options);
+		}
+		finally
+		{
+			$filter_status ? static::enable_filter() : static::disable_filter();
+		}
 	}
 
 }
