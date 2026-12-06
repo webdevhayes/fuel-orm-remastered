@@ -417,27 +417,24 @@ class Model implements \ArrayAccess, \Iterator, \Sanitization
 	 */
 	public static function implode_pk($data)
 	{
-		if (count(static::$_primary_key) == 1)
-		{
-			$p = reset(static::$_primary_key);
-			return (is_object($data)
-				? strval($data->{$p})
-				: (isset($data[$p])
-					? strval($data[$p])
-					: null));
-		}
-
-		$pk = '';
+		$parts = array();
 		foreach (static::$_primary_key as $p)
 		{
-			if (is_null((is_object($data) ? $data->{$p} : (isset($data[$p]) ? $data[$p] : null))))
+			$value = is_object($data) ? ($data->{$p} ?? null) : ($data[$p] ?? null);
+			if ($value === null)
 			{
 				return null;
 			}
-			$pk .= '['.(is_object($data) ? $data->{$p} : $data[$p]).']';
+			$parts[] = (string) $value;
 		}
-
-		return $pk;
+		if (count($parts) === 1)
+		{
+			return $parts[0];
+		}
+		// Escape delimiters and the escape character, retaining ordinary keys.
+		return '['.implode('][', array_map(static function ($value) {
+			return strtr($value, array('%' => '%25', '[' => '%5B', ']' => '%5D'));
+		}, $parts)).']';
 	}
 
     /**
