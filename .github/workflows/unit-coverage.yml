@@ -13,6 +13,17 @@ jobs:
     if: github.actor == 'webdevhayes' && github.ref == 'refs/heads/1.9/develop'
     runs-on: [self-hosted, linux, ARM64, fuel-ci]
     timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: fuel-test-root
+          MYSQL_DATABASE: fuel_test
+          MYSQL_USER: fuel_test
+          MYSQL_PASSWORD: fuel_test
+        ports:
+          - 3306/tcp
+        options: --health-cmd="mysqladmin ping -h localhost --silent" --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +42,9 @@ jobs:
       - name: Run tests and coverage
         env:
           XDEBUG_MODE: coverage
+          FUEL_TEST_MYSQL_DSN: mysql:host=127.0.0.1;port=${{ job.services.mysql.ports[3306] }};dbname=fuel_test
+          FUEL_TEST_MYSQL_USER: fuel_test
+          FUEL_TEST_MYSQL_PASSWORD: fuel_test
         run: |
           set -o pipefail
           mkdir -p coverage
