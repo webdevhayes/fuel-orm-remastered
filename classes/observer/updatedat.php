@@ -123,7 +123,8 @@ class Observer_UpdatedAt extends Observer
 		if ($relation_object->is_singular())
 		{
 			// If so check that one model
-			return $obj->{$relation}->is_changed();
+			$related = $obj->{$relation};
+			return $related !== null && $related->is_changed();
 		}
 
 		// Else we have an array of related objects so start checking them all
