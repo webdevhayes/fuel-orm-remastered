@@ -673,13 +673,8 @@ class Observer_Typing
 	 */
 	public static function type_time_encode(\Fuel\Core\Date $var, array $settings)
 	{
-		if ( ! $var instanceof \Fuel\Core\Date)
-		{
-			throw new InvalidContentType('Value must be an instance of the Date class.');
-		}
-
 		// deal with datetime values
-		elseif ($settings['data_type'] == 'datetime')
+		if ($settings['data_type'] == 'datetime')
 		{
 			return $var->format('%Y-%m-%d %H:%M:%S');
 		}

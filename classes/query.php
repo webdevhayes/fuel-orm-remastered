@@ -1072,6 +1072,7 @@ class Query
 
 			if ($include_nested and ! empty($where_nested))
 			{
+				// Only read queries collect these nested clauses, so keep their aliases.
 				foreach ($where_nested as $key => $w)
 				{
 					list($method, $conditional) = $w;
@@ -1080,11 +1081,6 @@ class Query
 						or strpos($conditional[0], $this->alias.'.') === 0
 						or ( ! $read_query and $conditional[0] instanceof \Fuel\Core\Database_Expression))
 					{
-						if ( ! $read_query and ! empty($conditional)
-							and ! $conditional[0] instanceof \Fuel\Core\Database_Expression)
-						{
-							$conditional[0] = substr($conditional[0], strlen($this->alias.'.'));
-						}
 						call_fuel_func_array(array($query, $method), $conditional);
 						unset($this->where[$key]);
 					}

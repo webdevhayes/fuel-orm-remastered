@@ -172,28 +172,31 @@ class BelongsTo extends Relation
 			$model_from->freeze();
 		}
 
-		// if not check the model_from's foreign_keys against the model_to's primary keys
-		// because that is how the model stores them
+		// Otherwise compare each foreign key with its configured target column.
+		// A relation may use alternate keys or a different order than the primary key.
 		elseif ($current_model_id != null)
 		{
-			$foreign_keys = count($this->key_to) == 1 ? array($original_model_id) : explode('][', substr($original_model_id, 1, -1));
+			$foreign_keys = array();
+			foreach ($this->key_from as $key)
+			{
+				$foreign_keys[] = $model_from->{$key};
+			}
 			$changed      = false;
 			$new_rel_id   = array();
 			reset($foreign_keys);
-			$m = $this->model_to;
-			foreach ($m::primary_key() as $pk)
+			foreach ($this->key_to as $key)
 			{
-				if (is_null($model_to->{$pk}))
+				if (is_null(current($foreign_keys)))
 				{
 					$changed = true;
 					$new_rel_id = null;
 					break;
 				}
-				elseif ($model_to->{$pk} != current($foreign_keys))
+				elseif ($model_to->{$key} != current($foreign_keys))
 				{
 					$changed = true;
 				}
-				$new_rel_id[] = $model_to->{$pk};
+				$new_rel_id[] = current($foreign_keys);
 				next($foreign_keys);
 			}
 
@@ -203,7 +206,7 @@ class BelongsTo extends Relation
 				// Attempt to load the new related object
 				if ( ! is_null($new_rel_id))
 				{
-					$rel_obj = call_user_func(array($this->model_to, 'find'), $new_rel_id);
+					$rel_obj = $this->get($model_from);
 					if (empty($rel_obj))
 					{
 						throw new \FuelException('New relation set on '.$this->model_from.' object wasn\'t found.');

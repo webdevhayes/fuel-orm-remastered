@@ -13,3 +13,5 @@ nbproject/
 /vendor
 /.phpunit.cache/
 /composer.lock
+/coverage/
+/.phpunit.result.cache
