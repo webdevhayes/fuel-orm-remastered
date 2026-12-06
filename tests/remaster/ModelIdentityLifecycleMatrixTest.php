@@ -19,7 +19,7 @@ final class ModelIdentityLifecycleMatrixTest extends TestCase
     #[DataProvider('singleKeys')]
     public function testSingleObjectKey(mixed $value, ?string $expected): void
     {
-        self::assertSame($expected ?? '', IdentityMatrixSingle::implode_pk((object)['id'=>$value]));
+        self::assertSame($expected, IdentityMatrixSingle::implode_pk((object)['id'=>$value]));
     }
 
     public static function compositeKeys(): array
