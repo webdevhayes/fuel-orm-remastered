@@ -12,8 +12,8 @@ final class UpdatedAtRelationFixture extends \Orm\Model {
  public static function observers($specific=null,$default=null){return $specific===\Orm\Observer_UpdatedAt::class?self::$options:[];}
  public function is_changed($property=null,$observe=false,$recurse=false){return $this->changed;}
  public function is_fetched($relation){return $this->fetched;}
- public static function relations($specific=false){return $specific==='fixture_relation'?new class {public function is_singular(){return false;}}:false;}
- public function __get($name){return $name==='fixture_relation'?$this->related:parent::__get($name);}
+ public static function relations($specific=false){return $specific==='fixture_relation'?new class {public function is_singular(){return false;}}:($specific===false?[]:false);}
+ public function &__get($name){if($name==='fixture_relation')return $this->related;return parent::__get($name);}
 }
 final class UpdatedAtRelationMatrixTest extends TestCase {
  public static function cases(): array {$r=[];foreach([false,true] as $fetched)foreach([false,true] as $changed)foreach([[],[false],[true],[false,true],[false,false]] as $related)foreach([0,123,456] as $initial)$r[]=[$fetched,$changed,$related,$initial];return $r;}
