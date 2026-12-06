@@ -52,7 +52,7 @@ jobs:
       - name: Enforce baseline line coverage
         if: always()
         run: |
-          php -r '$x = simplexml_load_file("coverage/clover.xml"); if (!$x || !isset($x->project->metrics)) exit(1); $m = $x->project->metrics; $total = (int)$m["statements"]; $covered = (int)$m["coveredstatements"]; if (!$total) exit(1); $actual = 100 * $covered / $total; printf("Line coverage: %.2f%%; minimum: %.2f%%\n", $actual, 5604/100); exit(round($actual * 100) < 5604 ? 1 : 0);'
+          php -r '$x = simplexml_load_file("coverage/clover.xml"); if (!$x || !isset($x->project->metrics)) exit(1); $m = $x->project->metrics; $total = (int)$m["statements"]; $covered = (int)$m["coveredstatements"]; if (!$total) exit(1); $actual = 100 * $covered / $total; printf("Line coverage: %.2f%%; minimum: %.2f%%\n", $actual, 5860/100); exit(round($actual * 100) < 5860 ? 1 : 0);'
       - name: Publish summary
         if: always()
         run: |
