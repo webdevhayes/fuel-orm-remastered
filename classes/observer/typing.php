@@ -425,7 +425,7 @@ class Observer_Typing
 	public static function type_set_before($var, array $settings)
 	{
 		$var    = is_array($var) ? implode(',', $var) : strval($var);
-		$values = array_filter(explode(',', trim($var)));
+		$values = array_filter(explode(',', trim($var)), static fn($value) => $value !== '');
 
 		if ($settings['data_type'] == 'enum' and count($values) > 1)
 		{
