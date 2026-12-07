@@ -1344,7 +1344,8 @@ class Model_Nestedset extends Model
 			if ($query instanceOf Query)
 			{
 				// run a get() on the query
-				return $query->get();
+				$result = $query->get();
+				return $result;
 			}
 			else
 			{
