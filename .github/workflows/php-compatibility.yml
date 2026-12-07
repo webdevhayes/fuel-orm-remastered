@@ -67,8 +67,16 @@ jobs:
       - name: Lint PHP source and tests
         run: |
           find . -type d \( -name vendor -o -name .compat -o -name .git \) -prune -o -type f -name '*.php' -print0 | xargs -0 -n 1 php -l > /tmp/fuel-php-lint.log 2>&1 || { cat /tmp/fuel-php-lint.log; exit 1; }
+      - name: Check out auth for integration tests
+        uses: actions/checkout@v4
+        with:
+          repository: webdevhayes/fuel-auth-remastered
+          ref: 1.9/develop
+          path: .compat/fuel-auth-remastered
+          persist-credentials: false
       - name: Run regression suite
         env:
+          FUEL_AUTH_PATH: ${{ github.workspace }}/.compat/fuel-auth-remastered
           FUEL_CORE_PATH: ${{ github.workspace }}/.compat/fuel-core-remastered
           FUEL_TEST_MYSQL_DSN: mysql:host=127.0.0.1;port=${{ job.services.mysql.ports['3306'] }};dbname=fuel_test
           FUEL_TEST_MYSQL_USER: fuel_test
